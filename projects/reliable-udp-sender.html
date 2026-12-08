@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reliable File Transfer over UDP | Case Study | Aravind Kamaraj</title>
+  <meta name="description" content="Case study: a Go-Back-N sliding-window sender in Java with Jacobson/Karels RTT estimation, Karn's rule, fast retransmit and TCP-style congestion control.">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <header class="site">
+    <div class="wrap">
+      <nav>
+        <a class="brand" href="../index.html">aravind.kamaraj</a>
+        <div class="links">
+          <a href="../index.html">Home</a>
+          <a href="https://github.com/harry2012ka/reliable-udp-sender">Source</a>
+          <a href="https://github.com/harry2012ka">GitHub</a>
+          <a href="mailto:kamarajharry@gmail.com">Email</a>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <p class="eyebrow">Case study · CSC 138 Computer Networks · Fall 2026</p>
+    <h1>Reliable file transfer over UDP</h1>
+    <p class="lead">
+      A Java sender that delivers a file byte-for-byte over UDP, through a simulator built to lose, delay and reorder
+      its packets. This page covers what I built, how it recovers from each kind of loss, and the traces that prove it.
+    </p>
+    <div class="actions">
+      <a class="btn primary" href="https://github.com/harry2012ka/reliable-udp-sender">Source on GitHub</a>
+      <a class="btn" href="https://github.com/harry2012ka/reliable-udp-sender/tree/main/sample-traces">Raw traces</a>
+    </div>
+
+    <div class="facts">
+      <div class="fact"><b>6 / 6</b><span>loss scenarios pass, byte-identical output</span></div>
+      <div class="fact"><b>8</b><span>state-machine methods I implemented</span></div>
+      <div class="fact"><b>1 timer</b><span>for the whole flight, not one per packet</span></div>
+      <div class="fact"><b>~150</b><span>lines of transport logic in a 540-line file</span></div>
+    </div>
+
+    <!-- ========================================================== -->
+    <h2>1. The problem, and what part I built</h2>
+    <p>
+      UDP just sends packets. It doesn't promise they arrive, arrive once, or arrive in order. TCP fixes that inside the
+      operating system. This project fixes it by hand, in application code, so every mechanism is visible.
+    </p>
+    <p>
+      The sender splits a file into 1,000-byte segments and sends them to a <strong>receiver</strong> through a
+      <strong>proxy</strong> that can drop, delay, reorder or rate-limit DATA and ACK packets. The receiver only accepts
+      segments in order and replies with a <em>cumulative</em> ACK: "ACK n" means "I have everything from 0 through n."
+      Anything that arrives early gets thrown away. That makes this a <strong>Go-Back-N</strong> design.
+    </p>
+    <p>The hard part is deciding <em>when to send, what to resend, and how fast to go</em> based only on that ACK stream.</p>
+
+    <h3>What I built vs. what was provided</h3>
+    <table>
+      <tr><th>Part</th><th>Who</th></tr>
+      <tr>
+        <td>The transport state machine in <code>sender.java</code>: <code>sendStep</code>, <code>fillWindow</code>, <code>handleAck</code>,
+          <code>handleAdvancingAck</code>, <code>handleDuplicateAck</code>, <code>handleTimeout</code>, <code>applyAckCredits</code>, <code>updateRtt</code></td>
+        <td><strong>Me</strong></td>
+      </tr>
+      <tr>
+        <td>The rest of <code>sender.java</code>: file chunking, Base64 packet format, UDP sockets, ACK parsing, BEGIN/END handshake,
+          log formatting, the two-thread lifecycle and the shared <code>stateLock</code></td>
+        <td>Instructor's starter scaffold</td>
+      </tr>
+      <tr><td><code>receiver.java</code>, <code>proxy.java</code> (the network simulator), <code>test-transfer.sh</code></td><td>Instructor-provided tools</td></tr>
+    </table>
+    <p>
+      So I didn't write the socket code. I wrote the part that decides what the sender does in response to every ACK,
+      duplicate and timeout: the protocol itself.
+    </p>
+
+    <!-- ========================================================== -->
+    <h2>2. How it's put together</h2>
+
+    <figure>
+      <svg viewBox="0 0 820 300" role="img" aria-labelledby="archTitle archDesc" xmlns="http://www.w3.org/2000/svg" font-family="system-ui, sans-serif">
+        <title id="archTitle">Architecture of the reliable UDP sender</title>
+        <desc id="archDesc">Inside the sender, a main thread runs sendStep every millisecond and an ACK reader thread receives ACKs; both change shared window state only while holding stateLock. DATA flows through the lossy proxy to the receiver, and cumulative ACKs flow back the same way.</desc>
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#0f6b5c"/></marker>
+          <marker id="ag" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#545a66"/></marker>
+        </defs>
+        <rect x="16" y="16" width="370" height="268" rx="10" fill="#f6f5f1" stroke="#16181d" stroke-width="1.5"/>
+        <text x="32" y="42" font-size="15" font-weight="700" fill="#16181d">sender.java</text>
+        <rect x="36" y="60" width="150" height="60" rx="6" fill="#fff" stroke="#545a66"/>
+        <text x="111" y="84" text-anchor="middle" font-size="13" font-weight="600" fill="#16181d">main thread</text>
+        <text x="111" y="104" text-anchor="middle" font-size="12" fill="#545a66">sendStep() every 1 ms</text>
+        <rect x="216" y="60" width="150" height="60" rx="6" fill="#fff" stroke="#545a66"/>
+        <text x="291" y="84" text-anchor="middle" font-size="13" font-weight="600" fill="#16181d">ACK reader thread</text>
+        <text x="291" y="104" text-anchor="middle" font-size="12" fill="#545a66">handleAck(n)</text>
+        <rect x="36" y="150" width="330" height="116" rx="6" fill="#e3f1ee" stroke="#0f6b5c" stroke-width="1.5"/>
+        <text x="201" y="172" text-anchor="middle" font-size="13" font-weight="700" fill="#0f6b5c">shared state, guarded by stateLock</text>
+        <text x="52" y="196" font-size="12" fill="#16181d" font-family="ui-monospace, Menlo, monospace">base · nextSeqNum · cwnd · ssthresh</text>
+        <text x="52" y="216" font-size="12" fill="#16181d" font-family="ui-monospace, Menlo, monospace">timer · rtoMs · estimatedRtt · deviation</text>
+        <text x="52" y="236" font-size="12" fill="#16181d" font-family="ui-monospace, Menlo, monospace">dupAckCount · fastRetransmittedBase</text>
+        <text x="52" y="256" font-size="12" fill="#16181d" font-family="ui-monospace, Menlo, monospace">segments[i].retransmitted (Karn)</text>
+        <line x1="111" y1="120" x2="111" y2="148" stroke="#545a66" stroke-width="1.5" marker-end="url(#ag)"/>
+        <line x1="291" y1="120" x2="291" y2="148" stroke="#545a66" stroke-width="1.5" marker-end="url(#ag)"/>
+        <rect x="470" y="110" width="130" height="80" rx="8" fill="#fdf0e8" stroke="#9a3412" stroke-width="1.5"/>
+        <text x="535" y="140" text-anchor="middle" font-size="14" font-weight="700" fill="#9a3412">proxy</text>
+        <text x="535" y="160" text-anchor="middle" font-size="12" fill="#9a3412">drop · delay</text>
+        <text x="535" y="176" text-anchor="middle" font-size="12" fill="#9a3412">reorder · throttle</text>
+        <rect x="670" y="110" width="134" height="80" rx="8" fill="#fff" stroke="#16181d" stroke-width="1.5"/>
+        <text x="737" y="140" text-anchor="middle" font-size="14" font-weight="700" fill="#16181d">receiver</text>
+        <text x="737" y="160" text-anchor="middle" font-size="12" fill="#545a66">in-order only</text>
+        <text x="737" y="176" text-anchor="middle" font-size="12" fill="#545a66">cumulative ACK</text>
+        <line x1="388" y1="132" x2="466" y2="132" stroke="#0f6b5c" stroke-width="2" marker-end="url(#ar)"/>
+        <text x="427" y="124" text-anchor="middle" font-size="11" fill="#0f6b5c">DATA</text>
+        <line x1="602" y1="132" x2="666" y2="132" stroke="#0f6b5c" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="666" y1="170" x2="604" y2="170" stroke="#545a66" stroke-width="2" marker-end="url(#ag)"/>
+        <line x1="468" y1="170" x2="390" y2="170" stroke="#545a66" stroke-width="2" marker-end="url(#ag)"/>
+        <text x="427" y="188" text-anchor="middle" font-size="11" fill="#545a66">ACK n</text>
+      </svg>
+      <figcaption>Two threads, one lock. Every state change happens inside <code>stateLock</code>; socket reads happen outside it.</figcaption>
+    </figure>
+
+    <p>
+      The window is two numbers. <code>base</code> is the oldest segment not yet acknowledged, and <code>nextSeqNum</code> is the
+      first segment never sent. Everything in <code>[base, nextSeqNum)</code> is "in flight." The whole design hangs on one invariant:
+    </p>
+    <pre>0 ≤ base ≤ nextSeqNum ≤ totalSegments
+nextSeqNum &lt; base + min(cwnd, maxWindow)   <span class="dim">// only then may a NEW segment go out</span></pre>
+    <p>
+      <code>fillWindow()</code> sends new segments only while that second line holds. It's the only place
+      <code>nextSeqNum</code> moves, and it never moves backward, even during a retransmit storm.
+    </p>
+
+    <h3>Every ACK lands in one of three buckets</h3>
+    <pre>if (ack &gt;= base &amp;&amp; ack &lt; nextSeqNum)          → advancing: slide base to ack+1
+else if (ack == base - 1 &amp;&amp; base &lt; nextSeqNum) → duplicate: receiver is stuck on a gap
+else                                            → ignore (stale, or for data never sent)</pre>
+    <p>
+      The "ignore" bucket matters more than it looks. Under reordering, an old ACK can show up after a newer one.
+      Treating it as a duplicate would trigger a fake fast retransmit and cut the window for no reason.
+    </p>
+
+    <!-- ========================================================== -->
+    <h2>3. The design decisions that mattered</h2>
+
+    <h3>One timer for the whole flight, not one per packet</h3>
+    <p>
+      The timer tracks only the oldest unacknowledged segment. It starts when the flight goes from empty to non-empty,
+      restarts on every advancing ACK if data is still out, and stops when everything is acknowledged. Sending more
+      segments does <em>not</em> restart it; otherwise a fast sender could keep pushing the deadline out forever and never
+      notice a loss. It's simpler than per-segment timers, and Go-Back-N resends everything from <code>base</code> anyway,
+      so per-segment timers wouldn't buy anything.
+    </p>
+
+    <h3>Adaptive timeout: Jacobson/Karels</h3>
+    <p>
+      A fixed timeout is either too short (resends packets that weren't lost) or too long (sits idle after a real loss).
+      So the timeout tracks the network. Each RTT sample <code>S</code> updates a smoothed average and a deviation:
+    </p>
+    <pre>deviation = 0.75 × deviation + 0.25 × |S − estimatedRtt|
+estimatedRtt = 0.875 × estimatedRtt + 0.125 × S
+RTO = estimatedRtt + 4 × deviation        <span class="dim">// clamped to 100 ms … 60 s</span></pre>
+    <p>
+      The <code>4 × deviation</code> term is the point: on a jittery network the timeout widens, and on a steady one it tightens.
+      With a 150 ms one-way delay the RTO started at 942 ms and settled to 309 ms as samples came in. Nothing timed out
+      unnecessarily (trace <code>05</code>).
+    </p>
+
+    <h3>Karn's rule: don't measure a resent packet</h3>
+    <p>
+      If segment 5 was sent twice and an ACK for 5 arrives, there's no way to know which copy it's answering. Using that
+      sample could make the RTT look tiny and the timeout too aggressive, which causes more resends. So each segment has a
+      sticky <code>retransmitted</code> flag, and <code>handleAdvancingAck</code> only takes an RTT sample when the ACKed
+      segment was never resent. The ACK still slides the window and still grows <code>cwnd</code>; it just doesn't touch the
+      timing estimate. In the timeout trace below, <code>ACK ack=1</code> and <code>ACK ack=2</code> come back with no
+      <code>rtt=</code> value. That's Karn's rule at work.
+    </p>
+
+    <h3>Two loss signals, two different reactions</h3>
+    <table>
+      <tr><th>Signal</th><th>What it means</th><th>Reaction</th></tr>
+      <tr>
+        <td><strong>Timeout</strong></td>
+        <td>Nothing is getting through. Serious congestion or a big loss.</td>
+        <td><code>ssthresh = max(cwnd/2, 2)</code>, <code>cwnd = 1</code>, RTO doubles (backoff), resend <em>every</em> segment in <code>[base, nextSeqNum)</code>.</td>
+      </tr>
+      <tr>
+        <td><strong>3 duplicate ACKs</strong></td>
+        <td>Later packets <em>are</em> arriving; one specific segment went missing.</td>
+        <td><code>ssthresh = max(cwnd/2, 2)</code>, <code>cwnd = ssthresh</code>, resend <em>only</em> <code>base</code>, restart timer without doubling RTO.</td>
+      </tr>
+    </table>
+    <p>
+      Fast retransmit fires <strong>once per base</strong>. I track <code>fastRetransmittedBase</code>, so the 4th, 5th and 16th
+      duplicate don't each trigger another resend and another window cut. Only real progress (a new base) clears the guard.
+    </p>
+
+    <h3>Congestion control: slow start, then careful growth</h3>
+    <p>
+      Below <code>ssthresh</code>, <code>cwnd</code> grows by 1 for every newly acknowledged segment, which roughly doubles it each
+      round trip. Above it, growth slows to +1 per <em>full window</em> of ACKs. I count "credits" and only bump <code>cwnd</code>
+      when credits reach <code>cwnd</code>. One cumulative ACK can cover several segments, so <code>applyAckCredits(count)</code>
+      loops over every newly acknowledged segment instead of treating the ACK as one event. At the <code>maxWindow</code> cap,
+      leftover credits are discarded so they don't bank up and cause a jump later.
+    </p>
+
+    <!-- ========================================================== -->
+    <h2>4. How I verified it</h2>
+    <p>
+      Each run uses a fresh receiver and proxy, then <code>cmp</code>s the received file against the original. A matching file
+      isn't enough, though. A sender can deliver the right bytes while doing the protocol wrong. So I also read every trace to
+      check that the <em>mechanism</em> behaved, not just the result.
+    </p>
+    <table>
+      <tr><th>Scenario</th><th>Setup</th><th>What the trace shows</th><th>Result</th></tr>
+      <tr><td>Stop-and-wait</td><td>window 1, 15 ms</td><td>One SEND, one ACK, one RTT sample, repeat</td><td>PASS</td></tr>
+      <tr><td>Lost ACK</td><td><code>--drop-ack-once 1</code></td><td>ACK 1 vanishes, ACK 2 covers it. <strong>0 timeouts, 0 resends.</strong></td><td>PASS</td></tr>
+      <tr><td>Lost DATA</td><td><code>--drop-data-once 1</code></td><td>Timeout, RTO doubles, cwnd → 1, full flight resent, no RTT on resent segments</td><td>PASS</td></tr>
+      <tr><td>Fast retransmit</td><td><code>--drop-data-once 16</code>, window 32</td><td>3 dup ACKs → one resend of seg 16, cwnd 17 → 8</td><td>PASS</td></tr>
+      <tr><td>Long delay</td><td><code>--delay-ms 150</code></td><td>avg RTT ≈ 304 ms, RTO adapts 942 → 309 ms</td><td>PASS</td></tr>
+      <tr><td>Empty file</td><td>0 bytes</td><td>BEGIN/END only, no DATA, no ACK thread</td><td>PASS</td></tr>
+    </table>
+
+    <h3>Trace: a lost DATA segment (timeout path)</h3>
+<pre>CWND cwnd=2 ssthresh=64 phase=slow_start
+SEND seq=1 size=1000                         <span class="dim">← proxy drops this one</span>
+SEND seq=2 size=1000
+DUP_ACK ack=0 count=1                        <span class="dim">← receiver got 2, threw it away, still wants 1</span>
+<span class="hl">TIMEOUT base=1 resending=2 rto_before=127.594 rto_after=255.188</span>
+CWND cwnd=1 ssthresh=2 phase=slow_start      <span class="dim">← multiplicative decrease</span>
+RESEND seq=1 reason=timeout                  <span class="dim">← Go-Back-N: resend the whole flight</span>
+RESEND seq=2 reason=timeout
+ACK ack=1                                    <span class="dim">← no rtt= : Karn's rule</span>
+CWND cwnd=2 ssthresh=2 phase=congestion_avoidance
+ACK ack=2
+SEND seq=3 size=1000
+ACK ack=3 rtt=32.075                         <span class="dim">← fresh segment, sampling resumes</span></pre>
+
+    <h3>Trace: fast retransmit, and why a timeout still followed</h3>
+<pre>ACK ack=15 rtt=32.552
+CWND cwnd=17 ssthresh=64 phase=slow_start
+DUP_ACK ack=15 count=1                       <span class="dim">← segment 16 was dropped</span>
+DUP_ACK ack=15 count=2
+DUP_ACK ack=15 count=3
+<span class="hl">FAST_RETRANSMIT seq=16</span>
+CWND cwnd=8 ssthresh=8 phase=congestion_avoidance
+RESEND seq=16 reason=fast_retransmit
+DUP_ACK ack=15 count=4                       <span class="dim">← more dups, but NO second fast retransmit</span>
+  …
+DUP_ACK ack=15 count=16
+ACK ack=16                                   <span class="dim">← the resent 16 arrived</span>
+<span class="hl">TIMEOUT base=17 resending=16 rto_before=100.000 rto_after=200.000</span>
+RESEND seq=17 reason=timeout
+  …</pre>
+    <p>
+      This one confused me at first: fast retransmit worked, so why is there a timeout right after? It's Go-Back-N doing exactly
+      what it says. While 16 was missing, the receiver <em>discarded</em> 17 through 32 because they were out of order. Resending 16
+      fixed the gap, but 17+ were already gone, so the only way to recover them was a timeout and a full resend. That's the main
+      cost of Go-Back-N versus selective repeat, where the receiver would have kept 17–32 in a buffer.
+    </p>
+
+    <!-- ========================================================== -->
+    <h2>5. A bug I found and fixed</h2>
+    <div class="callout bug">
+      <p><strong>Symptom:</strong> in the fast-retransmit run, the trace clearly showed 16 duplicate ACKs and a timeout, yet the
+        final summary line said:</p>
+      <pre>STATS segments_sent=120 retransmissions=17 <span class="hl">dup_acks=0 timeouts=0</span> final_cwnd=15 …</pre>
+      <p><strong>Cause:</strong> the summary reads two counters, <code>duplicateAcks</code> and <code>timeouts</code>.
+        My <code>handleDuplicateAck</code> and <code>handleTimeout</code> updated all the <em>protocol</em> state correctly
+        (window, RTO, the per-base duplicate count), but never incremented those two stats counters. The transfer
+        was right and the report was wrong, which is exactly the kind of bug that slips through when you only check that the
+        file arrived intact.</p>
+      <p><strong>Fix:</strong> two lines, one in each handler. After the fix the same scenario reports
+        <code>dup_acks=16 timeouts=1</code>, which matches the trace line for line.</p>
+    </div>
+    <p>
+      I caught this after submitting, while re-running the full test matrix for this write-up. The lesson: the logs and the summary
+      are separate outputs, and both need checking. The fix is its own commit in the repo so the before/after is visible.
+    </p>
+
+    <!-- ========================================================== -->
+    <h2>6. What I'd improve next</h2>
+    <ul>
+      <li><strong>Selective repeat.</strong> The fast-retransmit trace shows Go-Back-N throwing away 16 good segments over a single loss.
+        A receiver that buffers out-of-order data, plus per-segment ACKs, would resend only what was actually lost.</li>
+      <li><strong>Smarter polling.</strong> <code>sendStep</code> always sleeps 1 ms. It could sleep until the timer deadline (capped at 10 ms)
+        and burn less CPU on long transfers.</li>
+      <li><strong>Cleaner CWND logging.</strong> One ACK that credits several segments in slow start prints one <code>CWND</code> line per
+        increment (for example <code>cwnd=3</code> then <code>cwnd=4</code>). One line per ACK would make the trace easier to read.</li>
+      <li><strong>Automated trace checks.</strong> Right now I verify the traces by reading them. A small script that asserts the rules
+        (one fast retransmit per base, no RTT sample after a resend, <code>nextSeqNum</code> never goes backward) would catch
+        regressions instantly.</li>
+    </ul>
+
+    <p style="margin-top:40px">
+      <a class="btn primary" href="https://github.com/harry2012ka/reliable-udp-sender">View the source</a>
+      <a class="btn" href="../index.html">← Back to home</a>
+    </p>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      © 2026 Aravind Kamaraj · <a href="https://github.com/harry2012ka">GitHub</a> ·
+      <a href="https://www.linkedin.com/in/aravind-kamaraj2k/">LinkedIn</a> ·
+      <a href="mailto:kamarajharry@gmail.com">Email</a>
+    </div>
+  </footer>
+</body>
+</html>

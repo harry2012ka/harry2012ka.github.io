@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aravind Kamaraj | Software Engineering Portfolio</title>
+  <meta name="description" content="Aravind Kamaraj, Computer Science student at Sacramento State. Networking and systems project case studies.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="site">
+    <div class="wrap">
+      <nav>
+        <a class="brand" href="index.html">aravind.kamaraj</a>
+        <div class="links">
+          <a href="#projects">Projects</a>
+          <a href="#skills">Skills</a>
+          <a href="https://github.com/harry2012ka">GitHub</a>
+          <a href="https://www.linkedin.com/in/aravind-kamaraj2k/">LinkedIn</a>
+          <a href="mailto:kamarajharry@gmail.com">Email</a>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section>
+      <p class="eyebrow">Computer Science · Sacramento State · Graduating Dec 2027</p>
+      <h1>Aravind Kamaraj</h1>
+      <p class="lead">
+        I'm a CS student who likes building software that keeps working when things go wrong:
+        dropped packets, slow networks, processes that run for days without me watching.
+        Right now that means network protocols in Java and small products I build and run myself.
+        I'm looking for software engineering internships for 2027.
+      </p>
+      <div class="actions">
+        <a class="btn primary" href="projects/reliable-udp-sender.html">Read the case study</a>
+        <a class="btn" href="https://github.com/harry2012ka">GitHub</a>
+        <a class="btn" href="mailto:kamarajharry@gmail.com">kamarajharry@gmail.com</a>
+        <a class="btn" href="https://aravind-kamaraj.vercel.app/resume">Résumé</a>
+      </div>
+    </section>
+
+    <section id="projects">
+      <h2>Featured project</h2>
+
+      <article class="card">
+        <h3><a href="projects/reliable-udp-sender.html">Reliable file transfer over UDP</a></h3>
+        <p class="meta">Java 21 · UDP sockets · Go-Back-N · Jacobson/Karels RTT · Karn's rule · TCP-style congestion control</p>
+        <p>
+          UDP will lose, delay and reorder your packets and never tell you. I wrote the transport logic of a
+          sender that still delivers a file byte-for-byte through a simulator that does all three on purpose:
+          a sliding window, cumulative ACKs, one retransmission timer, fast retransmit on three duplicate ACKs,
+          adaptive timeouts, and slow start / congestion avoidance. It passes all six loss scenarios I tested, and the
+          case study walks through real traces of each recovery path, plus a stats bug I found and fixed.
+        </p>
+        <p>
+          <a href="projects/reliable-udp-sender.html">Read the technical case study →</a><br>
+          <a href="https://github.com/harry2012ka/reliable-udp-sender">View source on GitHub →</a>
+        </p>
+      </article>
+
+      <p>
+        I also build and ship my own products (an AI front desk for clinics, a clinical PDF Q&amp;A tool, a prediction-market bot).
+        Those live on my main site: <a href="https://aravind-kamaraj.vercel.app">aravind-kamaraj.vercel.app</a>.
+      </p>
+    </section>
+
+    <section id="skills">
+      <h2>Technical background</h2>
+      <ul class="tight">
+        <li><strong>Languages:</strong> Java, Python, JavaScript/TypeScript, SQL</li>
+        <li><strong>Networking:</strong> UDP/TCP sockets, sliding-window reliability, RTT estimation, congestion control, subnetting/CIDR, routing (Dijkstra, BGP basics)</li>
+        <li><strong>Coursework:</strong> Computer Networks (CSC 138), Digital Logic (CSC 137), Java &amp; OpenGL graphics (CSC 133)</li>
+        <li><strong>Tooling:</strong> Git, Linux/macOS terminal, Bash, Vercel, Railway</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      © 2026 Aravind Kamaraj · <a href="https://github.com/harry2012ka">GitHub</a> ·
+      <a href="https://www.linkedin.com/in/aravind-kamaraj2k/">LinkedIn</a> ·
+      <a href="mailto:kamarajharry@gmail.com">Email</a>
+    </div>
+  </footer>
+</body>
+</html>

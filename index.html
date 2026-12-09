@@ -51,8 +51,9 @@
           UDP will lose, delay and reorder your packets and never tell you. I wrote the transport logic of a
           sender that still delivers a file byte-for-byte through a simulator that does all three on purpose:
           a sliding window, cumulative ACKs, one retransmission timer, fast retransmit on three duplicate ACKs,
-          adaptive timeouts, and slow start / congestion avoidance. It passes all six loss scenarios I tested, and the
-          case study walks through real traces of each recovery path, plus a stats bug I found and fixed.
+          adaptive timeouts, and slow start / congestion avoidance. My first submission scored 7/14 even though every file
+          arrived intact. The case study walks through real traces of each recovery path and how I tracked down the four bugs
+          behind the failures.
         </p>
         <p>
           <a href="projects/reliable-udp-sender.html">Read the technical case study →</a><br>

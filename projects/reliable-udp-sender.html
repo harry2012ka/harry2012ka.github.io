@@ -27,7 +27,8 @@
     <h1>Reliable file transfer over UDP</h1>
     <p class="lead">
       A Java sender that delivers a file byte-for-byte over UDP, through a simulator built to lose, delay and reorder
-      its packets. This page covers what I built, how it recovers from each kind of loss, and the traces that prove it.
+      its packets. This page covers what I built, how it recovers from each kind of loss, why my first submission
+      scored 7/14 even though every file arrived intact, and how I fixed it.
     </p>
     <div class="actions">
       <a class="btn primary" href="https://github.com/harry2012ka/reliable-udp-sender">Source on GitHub</a>
@@ -35,10 +36,10 @@
     </div>
 
     <div class="facts">
-      <div class="fact"><b>6 / 6</b><span>loss scenarios pass, byte-identical output</span></div>
+      <div class="fact"><b>7 / 14</b><span>instructor tests passed on submission</span></div>
+      <div class="fact"><b>4 bugs</b><span>traced from the feedback and fixed</span></div>
       <div class="fact"><b>8</b><span>state-machine methods I implemented</span></div>
-      <div class="fact"><b>1 timer</b><span>for the whole flight, not one per packet</span></div>
-      <div class="fact"><b>~150</b><span>lines of transport logic in a 540-line file</span></div>
+      <div class="fact"><b>8 / 8</b><span>scenarios now pass a byte check and a protocol-rule checker</span></div>
     </div>
 
     <!-- ========================================================== -->
@@ -162,7 +163,7 @@ estimatedRtt = 0.875 × estimatedRtt + 0.125 × S
 RTO = estimatedRtt + 4 × deviation        <span class="dim">// clamped to 100 ms … 60 s</span></pre>
     <p>
       The <code>4 × deviation</code> term is the point: on a jittery network the timeout widens, and on a steady one it tightens.
-      With a 150 ms one-way delay the RTO started at 942 ms and settled to 309 ms as samples came in. Nothing timed out
+      With a 150 ms one-way delay the RTO started at 951 ms and settled to 320 ms as samples came in. Nothing timed out
       unnecessarily (trace <code>05</code>).
     </p>
 
@@ -205,28 +206,41 @@ RTO = estimatedRtt + 4 × deviation        <span class="dim">// clamped to 100 m
     </p>
 
     <!-- ========================================================== -->
-    <h2>4. How I verified it</h2>
+    <h2>4. How I verify it now</h2>
     <p>
-      Each run uses a fresh receiver and proxy, then <code>cmp</code>s the received file against the original. A matching file
-      isn't enough, though. A sender can deliver the right bytes while doing the protocol wrong. So I also read every trace to
-      check that the <em>mechanism</em> behaved, not just the result.
+      Every run gets two checks. First, the test script <code>cmp</code>s the received file against the original. Second, a
+      checker I wrote (<a href="https://github.com/harry2012ka/reliable-udp-sender/blob/main/tools/check_trace.py"><code>tools/check_trace.py</code></a>)
+      replays the sender's event log with its own copy of <code>base</code>, <code>nextSeqNum</code>, <code>cwnd</code>,
+      <code>ssthresh</code> and the avoidance credits. It flags the first event that breaks a rule from the spec: a send outside the window,
+      an RTT sample on a resent segment, two <code>CWND</code> lines for one ACK, a timeout that doesn't resend the exact outstanding range,
+      or summary counters that don't match the events.
+    </p>
+    <p>
+      I added the second check because of how the first submission failed (section 5). A sender can deliver the right bytes while doing
+      the protocol wrong, and mine did.
     </p>
     <table>
-      <tr><th>Scenario</th><th>Setup</th><th>What the trace shows</th><th>Result</th></tr>
-      <tr><td>Stop-and-wait</td><td>window 1, 15 ms</td><td>One SEND, one ACK, one RTT sample, repeat</td><td>PASS</td></tr>
-      <tr><td>Lost ACK</td><td><code>--drop-ack-once 1</code></td><td>ACK 1 vanishes, ACK 2 covers it. <strong>0 timeouts, 0 resends.</strong></td><td>PASS</td></tr>
-      <tr><td>Lost DATA</td><td><code>--drop-data-once 1</code></td><td>Timeout, RTO doubles, cwnd → 1, full flight resent, no RTT on resent segments</td><td>PASS</td></tr>
-      <tr><td>Fast retransmit</td><td><code>--drop-data-once 16</code>, window 32</td><td>3 dup ACKs → one resend of seg 16, cwnd 17 → 8</td><td>PASS</td></tr>
-      <tr><td>Long delay</td><td><code>--delay-ms 150</code></td><td>avg RTT ≈ 304 ms, RTO adapts 942 → 309 ms</td><td>PASS</td></tr>
-      <tr><td>Empty file</td><td>0 bytes</td><td>BEGIN/END only, no DATA, no ACK thread</td><td>PASS</td></tr>
+      <tr><th>Scenario</th><th>Setup</th><th>What the trace shows</th><th>Bytes</th><th>Rules</th></tr>
+      <tr><td>Stop-and-wait</td><td>window 1, 15 ms</td><td>One SEND, one ACK, one RTT sample, repeat</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Lost ACK</td><td><code>--drop-ack-once 1</code></td><td>ACK 2 covers the lost ACK 1: cwnd 2 → 4 in one event, <strong>0 timeouts, 0 resends</strong></td><td>✓</td><td>✓</td></tr>
+      <tr><td>Lost DATA</td><td><code>--drop-data-once 1</code></td><td>Timeout, RTO doubles, cwnd → 1, full flight resent, no RTT on resent segments</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Fast retransmit</td><td><code>--drop-data-once 16</code>, window 32</td><td>3 dup ACKs → one resend of seg 16, cwnd 17 → 8</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Long delay</td><td><code>--delay-ms 150</code></td><td>avg RTT ≈ 305 ms, RTO adapts, no spurious timeouts</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Empty file</td><td>0 bytes</td><td>BEGIN/END only, no DATA</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Reordering</td><td>30% of packets +40 ms</td><td>Out-of-order DATA discarded by the receiver, then recovered</td><td>✓</td><td>✓</td></tr>
+      <tr><td>Combined stress</td><td>5% DATA + 5% ACK loss, jitter, reorder, 800 kbps</td><td>37 timeouts, 86 dup ACKs, still byte-identical</td><td>✓</td><td>✓</td></tr>
     </table>
+    <p>
+      Honest caveat: these are my tests, written from the spec, not the instructor's hidden test suite. What I can say is that every rule
+      the spec states now holds on every trace I've generated, including the reordering and stress cases that failed before.
+    </p>
 
     <h3>Trace: a lost DATA segment (timeout path)</h3>
 <pre>CWND cwnd=2 ssthresh=64 phase=slow_start
 SEND seq=1 size=1000                         <span class="dim">← proxy drops this one</span>
 SEND seq=2 size=1000
 DUP_ACK ack=0 count=1                        <span class="dim">← receiver got 2, threw it away, still wants 1</span>
-<span class="hl">TIMEOUT base=1 resending=2 rto_before=127.594 rto_after=255.188</span>
+<span class="hl">TIMEOUT base=1 resending=2 rto_before=147.162 rto_after=294.325</span>
 CWND cwnd=1 ssthresh=2 phase=slow_start      <span class="dim">← multiplicative decrease</span>
 RESEND seq=1 reason=timeout                  <span class="dim">← Go-Back-N: resend the whole flight</span>
 RESEND seq=2 reason=timeout
@@ -234,10 +248,11 @@ ACK ack=1                                    <span class="dim">← no rtt= : Kar
 CWND cwnd=2 ssthresh=2 phase=congestion_avoidance
 ACK ack=2
 SEND seq=3 size=1000
-ACK ack=3 rtt=32.075                         <span class="dim">← fresh segment, sampling resumes</span></pre>
+SEND seq=4 size=1000
+ACK ack=3 rtt=31.065                         <span class="dim">← fresh segment, sampling resumes</span></pre>
 
     <h3>Trace: fast retransmit, and why a timeout still followed</h3>
-<pre>ACK ack=15 rtt=32.552
+<pre>ACK ack=15 rtt=31.502
 CWND cwnd=17 ssthresh=64 phase=slow_start
 DUP_ACK ack=15 count=1                       <span class="dim">← segment 16 was dropped</span>
 DUP_ACK ack=15 count=2
@@ -260,36 +275,67 @@ RESEND seq=17 reason=timeout
     </p>
 
     <!-- ========================================================== -->
-    <h2>5. A bug I found and fixed</h2>
-    <div class="callout bug">
-      <p><strong>Symptom:</strong> in the fast-retransmit run, the trace clearly showed 16 duplicate ACKs and a timeout, yet the
-        final summary line said:</p>
-      <pre>STATS segments_sent=120 retransmissions=17 <span class="hl">dup_acks=0 timeouts=0</span> final_cwnd=15 …</pre>
-      <p><strong>Cause:</strong> the summary reads two counters, <code>duplicateAcks</code> and <code>timeouts</code>.
-        My <code>handleDuplicateAck</code> and <code>handleTimeout</code> updated all the <em>protocol</em> state correctly
-        (window, RTO, the per-base duplicate count), but never incremented those two stats counters. The transfer
-        was right and the report was wrong, which is exactly the kind of bug that slips through when you only check that the
-        file arrived intact.</p>
-      <p><strong>Fix:</strong> two lines, one in each handler. After the fix the same scenario reports
-        <code>dup_acks=16 timeouts=1</code>, which matches the trace line for line.</p>
-    </div>
+    <h2>5. Graded 7/14: what the feedback caught and how I fixed it</h2>
     <p>
-      I caught this after submitting, while re-running the full test matrix for this write-up. The lesson: the logs and the summary
-      are separate outputs, and both need checking. The fix is its own commit in the repo so the before/after is visible.
+      My submitted sender passed empty, single-segment, window growth, high delay and bandwidth. It <strong>failed</strong> cumulative ACK,
+      timeout/Go-Back-N, fast retransmit, Karn, congestion avoidance, reordering and combined stress. The grader's note: the STATS counters
+      didn't match the actual events, and <code>CWND</code> events came out in the wrong order. Every file still arrived intact. That's what
+      made it confusing at first: the transfer worked, but the trace didn't follow the rules the spec lays out, and the tests grade the trace.
+    </p>
+    <p>I went back through the spec one rule at a time, compared each against what my code did, and found four bugs.</p>
+
+    <div class="callout bug">
+      <p><strong>Bug 1: summary counters stuck at zero.</strong> The summary line reads two counters, <code>duplicateAcks</code> and
+        <code>timeouts</code>. My handlers updated all the protocol state correctly but never incremented those two, so every run reported
+        <code>dup_acks=0 timeouts=0</code>, even one with 16 duplicates and a timeout. <em>Fix:</em> increment each once per qualifying event.</p>
+    </div>
+
+    <div class="callout bug">
+      <p><strong>Bug 2: one ACK, two CWND events.</strong> The spec allows at most one <code>CWND</code> event per advancing ACK. My
+        <code>applyAckCredits</code> logged inside its loop, so a cumulative ACK covering two segments in slow start printed two lines:</p>
+<pre><span class="dim">// before (submitted)                         // after</span>
+ACK ack=2 rtt=37.648                         ACK ack=2 rtt=37.613
+RTT sample=37.648 …                          RTT sample=37.613 …
+<span class="hl">CWND cwnd=3 ssthresh=64 phase=slow_start</span>     CWND cwnd=4 ssthresh=64 phase=slow_start
+<span class="hl">CWND cwnd=4 ssthresh=64 phase=slow_start</span></pre>
+      <p>Any test that checks the trace after a multi-segment ACK sees an event the spec doesn't allow. That lines up with the cumulative ACK,
+        congestion avoidance and reordering failures. <em>Fix:</em> record <code>cwnd</code> before applying credits, and log once afterward
+        only if it changed.</p>
+    </div>
+
+    <div class="callout bug">
+      <p><strong>Bug 3: the timeout reset a guard it shouldn't touch.</strong> Fast retransmit may fire only once per base, and the spec
+        says only a <em>new base</em> clears that guard. My <code>handleTimeout</code> also cleared it, so after a timeout, three more
+        duplicates for the same base could fire a second fast retransmit and cut the window again. <em>Fix:</em> leave the guard alone on
+        timeout.</p>
+    </div>
+
+    <div class="callout bug">
+      <p><strong>Bug 4: sending before checking the clock.</strong> <code>sendStep</code> filled the window first and checked the timer second.
+        If the timer had already expired, a brand-new segment could go out a moment before the <code>TIMEOUT</code> and get counted in
+        its resend range. <em>Fix:</em> handle an expired timer first, then fill the window. I also made it sleep until the timer's deadline
+        (1–10 ms) instead of always polling every 1 ms.</p>
+    </div>
+
+    <p>
+      To confirm the diagnosis, I ran the <em>old</em> code through the new checker. It delivered byte-identical files on every scenario but
+      still broke the rules on the lost-ACK and reordering runs, the same pattern the instructor's tests found. The fixed code passes all
+      eight. Each fix is its own commit in the <a href="https://github.com/harry2012ka/reliable-udp-sender/commits/main">repo history</a>.
+    </p>
+    <p>
+      The lesson I took from it: "the file arrived" is a weak test. The protocol is the sequence of decisions, so I needed a way to check
+      the decisions, not just the result.
     </p>
 
-    <!-- ========================================================== -->
     <h2>6. What I'd improve next</h2>
     <ul>
       <li><strong>Selective repeat.</strong> The fast-retransmit trace shows Go-Back-N throwing away 16 good segments over a single loss.
         A receiver that buffers out-of-order data, plus per-segment ACKs, would resend only what was actually lost.</li>
-      <li><strong>Smarter polling.</strong> <code>sendStep</code> always sleeps 1 ms. It could sleep until the timer deadline (capped at 10 ms)
-        and burn less CPU on long transfers.</li>
-      <li><strong>Cleaner CWND logging.</strong> One ACK that credits several segments in slow start prints one <code>CWND</code> line per
-        increment (for example <code>cwnd=3</code> then <code>cwnd=4</code>). One line per ACK would make the trace easier to read.</li>
-      <li><strong>Automated trace checks.</strong> Right now I verify the traces by reading them. A small script that asserts the rules
-        (one fast retransmit per base, no RTT sample after a resend, <code>nextSeqNum</code> never goes backward) would catch
-        regressions instantly.</li>
+      <li><strong>Recovering faster under heavy loss.</strong> With 8% loss in both directions, every ACK named a resent segment, so
+        Karn's rule never allowed a fresh RTT sample, and the backed-off timeout kept doubling toward the 60-second cap. That's correct per
+        the spec but slow. Real TCP solves it with timestamps on every packet, so it can measure RTT even on resent packets. That's what I'd add next.</li>
+      <li><strong>Run the checker automatically.</strong> Right now I run it by hand. A GitHub Action that runs the full scenario matrix on every
+        push would catch a regression like Bug 2 before it ever reached a grader.</li>
     </ul>
 
     <p style="margin-top:40px">
